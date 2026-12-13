@@ -19,7 +19,7 @@ async def _proposal(client, db, tag: str = "", age_minutes: int = 0) -> tuple[Ob
         squad_ids.append(squad["id"])
         headers.append(h)
     res = await db.matches.insert_one({
-        "room": {"id": "r", "sport": 0, "desired_tier": 1, "lat": 0, "lon": 0, "capacity": 10, "match_time": 0},
+        "room": {"id": str(ObjectId()), "sport": 0, "desired_tier": 1, "lat": 0, "lon": 0, "capacity": 10, "match_time": 0},
         "squad_ids": squad_ids,
         "confirmed_squads": [],
         "status": "proposed",

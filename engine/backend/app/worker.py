@@ -58,6 +58,30 @@ async def queue_squad(db: AsyncIOMotorDatabase, squad: dict) -> tuple[dict | Non
     return await db.squads.find_one({"_id": squad["_id"]}), False
 
 
+async def _book_room(db: AsyncIOMotorDatabase, room_id: str, match_id: str) -> bool:
+    """Claim a venue for one match.
+
+    A venue has a single match time, so it holds one match. The write applies
+    only while the venue is free, so two waves (or a stale read of the room
+    list) can never put two matches in it.
+    """
+    res = await db.rooms.update_one(
+        {"_id": ObjectId(room_id), "booked_by": {"$exists": False}},
+        {"$set": {"booked_by": match_id}},
+    )
+    return res.modified_count == 1
+
+
+async def _release_room(db: AsyncIOMotorDatabase, room_id: str, match_id: str) -> None:
+    """Free a venue, but only if this match still holds it."""
+    if not ObjectId.is_valid(room_id):
+        return
+    await db.rooms.update_one(
+        {"_id": ObjectId(room_id), "booked_by": match_id},
+        {"$unset": {"booked_by": ""}},
+    )
+
+
 async def _acquire_lock(db: AsyncIOMotorDatabase, region: str) -> str | None:
     token = uuid4().hex
     now = datetime.now(timezone.utc)
@@ -148,22 +172,30 @@ async def run_region_wave(db: AsyncIOMotorDatabase, region: str) -> None:
         for room_id, squad_ids in grouped.items():
             if len(squad_ids) < 2:
                 continue
-            result = await db.matches.insert_one(
-                {
-                    "room": rooms_by_id[room_id].model_dump(),
-                    "squad_ids": squad_ids,
-                    "confirmed_squads": [],
-                    "status": MatchStatus.PROPOSED.value,
-                    "created_at": now,
-                }
-            )
+            match_id = ObjectId()
+            if not await _book_room(db, room_id, str(match_id)):
+                continue  # venue taken since it was read; these squads stay in the pool
+            try:
+                await db.matches.insert_one(
+                    {
+                        "_id": match_id,
+                        "room": rooms_by_id[room_id].model_dump(),
+                        "squad_ids": squad_ids,
+                        "confirmed_squads": [],
+                        "status": MatchStatus.PROPOSED.value,
+                        "created_at": now,
+                    }
+                )
+            except Exception:
+                await _release_room(db, room_id, str(match_id))
+                raise
             await db.squads.update_many(
                 # Only squads this wave still holds; never overwrite another state.
                 {"_id": {"$in": [ObjectId(s) for s in squad_ids]}, "status": SquadStatus.BATCHING.value},
                 {
                     "$set": {
                         "status": SquadStatus.PROPOSED.value,
-                        "match_id": str(result.inserted_id),
+                        "match_id": str(match_id),
                     }
                 },
             )
@@ -192,6 +224,9 @@ async def cleanup_stale_matches(db: AsyncIOMotorDatabase) -> None:
         )
         if cancelled is None:
             continue
+        room = cancelled.get("room") or {}
+        if room.get("id"):
+            await _release_room(db, room["id"], str(match["_id"]))  # venue free again
         # Confirmations are closed now, so this list is final.
         confirmed = cancelled.get("confirmed_squads", [])
         ghosts = [sid for sid in cancelled.get("squad_ids", []) if sid not in confirmed]

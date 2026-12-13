@@ -60,7 +60,7 @@ async def ensure_room_indexes(db: AsyncIOMotorDatabase) -> None:
 async def nearby_rooms(
     db: AsyncIOMotorDatabase, squads: list[dict], now: float | None = None
 ) -> list[dict]:
-    """Rooms that at least one of ``squads`` could reach, for their sports, not yet past.
+    """Free rooms that at least one of ``squads`` could reach, for their sports, not yet past.
 
     Searches one circle around the squads' centre. Its radius is the largest
     (distance from centre to squad + that squad's max_distance), so by the
@@ -81,5 +81,6 @@ async def nearby_rooms(
         },
         "sport": {"$in": sorted({int(s["sport"]) for s in squads})},
         "match_time": {"$gte": time.time() if now is None else now},
+        "booked_by": {"$exists": False},  # a venue holds one match
     }
     return await db.rooms.find(query).to_list(length=None)
