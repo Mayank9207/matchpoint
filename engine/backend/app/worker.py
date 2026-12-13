@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from math import floor
 from uuid import uuid4
@@ -24,6 +25,19 @@ REGION_CELL_DEG = 0.1
 PATIENCE_LIMIT = timedelta(minutes=10)
 LOCK_TTL = timedelta(seconds=30)
 FAILSAFE_INTERVAL_SECONDS = 60
+
+
+# The solver is CPU-bound and synchronous. Run it on its own thread so the
+# event loop keeps serving API requests during a solve (the C++ core releases
+# the GIL). One thread on purpose: MatchPoint runs a single matchmaking worker,
+# so solves queue up and run one at a time instead of competing for CPU.
+_SOLVER_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="matchpoint-solver")
+
+
+async def _solve(squads: list[dict], rooms: list[dict]):
+    return await asyncio.get_running_loop().run_in_executor(
+        _SOLVER_POOL, solver_bridge.find_match, squads, rooms
+    )
 
 
 def region_id(lat: float, lon: float) -> str:
@@ -153,7 +167,7 @@ async def run_region_wave(db: AsyncIOMotorDatabase, region: str) -> None:
             return
 
         try:
-            results = solver_bridge.find_match(claimed_docs, room_docs)
+            results = await _solve(claimed_docs, room_docs)
         except Exception:
             logger.exception("region %s solve failed", region)
             await _release_to_searching(db, claimed_ids)
