@@ -21,7 +21,7 @@ from app.worker import (
     DENSITY_THRESHOLD,
     PATIENCE_LIMIT,
     evaluate_region,
-    region_id,
+    queue_squad,
 )
 
 router = APIRouter()
@@ -43,19 +43,18 @@ async def find(
     if not squad:
         raise HTTPException(404, "Squad not found")
 
-    rid = region_id(squad["lat"], squad["lon"])
-    await db.squads.update_one(
-        {"_id": oid},
-        {
-            "$set": {
-                "status": SquadStatus.SEARCHING.value,
-                "queued_at": datetime.now(timezone.utc),
-                "region_id": rid,
-            }
-        },
-    )
+    if not any(m["user_id"] == current_user.id and m.get("is_leader") for m in squad["members"]):
+        raise HTTPException(403, "Only the unit leader can enter the pool")
 
-    background_tasks.add_task(evaluate_region, db, rid)
+    # Same atomic transition as POST /squads/{id}/enter: never requeues a squad
+    # that a wave has claimed or that is already in a match.
+    doc, queued = await queue_squad(db, squad)
+    if queued:
+        background_tasks.add_task(evaluate_region, db, doc["region_id"])
+    elif doc is None:
+        raise HTTPException(404, "Squad not found")
+    elif doc["status"] != SquadStatus.SEARCHING.value:
+        raise HTTPException(409, "Squad is already being matched")
     return {"status": SquadStatus.SEARCHING.value, "squad_id": payload.squad_id}
 
 

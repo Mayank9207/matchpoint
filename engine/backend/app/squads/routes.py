@@ -13,7 +13,7 @@ from app.rooms import build_user_room
 from app.matches.models import SquadStatus
 from app.squads.models import SquadCreate, SquadJoin, SquadMember, SquadResponse
 from app.squads.utils import generate_unique_code
-from app.worker import evaluate_region, region_id
+from app.worker import evaluate_region, queue_squad
 
 router = APIRouter()
 
@@ -189,19 +189,15 @@ async def enter_pool(
     if not leader:
         raise HTTPException(403, "Only the unit leader can enter the pool")
 
-    if squad.get("status") != "forming":
-        raise HTTPException(409, "Squad is already in the pool")
-
-    rid = region_id(squad["lat"], squad["lon"])
-    now = datetime.now(timezone.utc)
-    await db.squads.update_one(
-        {"_id": oid},
-        {"$set": {"status": "searching", "region_id": rid, "queued_at": now}},
-    )
-
-    background_tasks.add_task(evaluate_region, db, rid)
-
-    return await db.squads.find_one({"_id": oid})
+    doc, queued = await queue_squad(db, squad)
+    if queued:
+        background_tasks.add_task(evaluate_region, db, doc["region_id"])
+        return doc
+    if doc is None:
+        raise HTTPException(404, "Squad not found")
+    if doc["status"] == SquadStatus.SEARCHING.value:
+        return doc  # already queued: a repeat tap is a no-op
+    raise HTTPException(409, "Squad is already being matched")
 
 
 @router.get("/current", response_model=SquadResponse)

@@ -149,3 +149,55 @@ async def test_cannot_join_a_squad_that_is_being_matched(client, indexed):
     assert res.status_code == 409
     doc = await indexed.squads.find_one({"_id": ObjectId(squad["id"])})
     assert len(doc["members"]) == 1
+
+
+# ---------- entering the pool ----------
+
+async def test_double_tapping_enter_queues_the_squad_once(client, indexed):
+    _, leader = await _user(indexed, "lead@x.com")
+    squad = await _create(client, leader)
+
+    r1, r2 = await asyncio.gather(
+        client.post(f"/squads/{squad['id']}/enter", headers=leader),
+        client.post(f"/squads/{squad['id']}/enter", headers=leader),
+    )
+
+    assert _codes(r1, r2) == [200, 200]  # the second tap is a no-op, not an error
+    assert {r1.json()["status"], r2.json()["status"]} == {"searching"}
+
+
+async def test_a_squad_back_from_an_expired_proposal_can_enter_again(client, indexed):
+    _, leader = await _user(indexed, "lead@x.com")
+    squad = await _create(client, leader)
+    await indexed.squads.update_one({"_id": ObjectId(squad["id"])}, {"$set": {"status": "idle"}})
+
+    res = await client.post(f"/squads/{squad['id']}/enter", headers=leader)
+
+    assert res.status_code == 200 and res.json()["status"] == "searching"
+
+
+async def test_entering_does_not_pull_a_squad_out_of_a_wave_or_a_match(client, indexed):
+    _, leader = await _user(indexed, "lead@x.com")
+    squad = await _create(client, leader)
+    for state in ("batching", "proposed", "locked"):
+        await indexed.squads.update_one({"_id": ObjectId(squad["id"])}, {"$set": {"status": state}})
+
+        enter = await client.post(f"/squads/{squad['id']}/enter", headers=leader)
+        find = await client.post("/matches/find", json={"squad_id": squad["id"]}, headers=leader)
+
+        assert (enter.status_code, find.status_code) == (409, 409), state
+        doc = await indexed.squads.find_one({"_id": ObjectId(squad["id"])})
+        assert doc["status"] == state
+
+
+async def test_only_the_leader_can_queue_the_squad_via_find(client, indexed):
+    _, leader = await _user(indexed, "lead@x.com")
+    squad = await _create(client, leader)
+    _, member = await _user(indexed, "m@x.com")
+    assert (await client.post("/squads/join", json={"code": squad["code"]}, headers=member)).status_code == 200
+
+    res = await client.post("/matches/find", json={"squad_id": squad["id"]}, headers=member)
+
+    assert res.status_code == 403
+    doc = await indexed.squads.find_one({"_id": ObjectId(squad["id"])})
+    assert doc["status"] == "forming"

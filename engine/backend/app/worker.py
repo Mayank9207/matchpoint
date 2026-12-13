@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.database import get_database
@@ -27,6 +28,34 @@ FAILSAFE_INTERVAL_SECONDS = 60
 
 def region_id(lat: float, lon: float) -> str:
     return f"{floor(lat / REGION_CELL_DEG)}:{floor(lon / REGION_CELL_DEG)}"
+
+
+# A squad enters the pool only from outside it. "idle" is where squads land
+# after a proposal they didn't confirm expires; they may queue again.
+POOL_ENTRY_FROM = ("forming", SquadStatus.IDLE.value)
+
+
+async def queue_squad(db: AsyncIOMotorDatabase, squad: dict) -> tuple[dict | None, bool]:
+    """Atomically move ``squad`` into the pool (status -> searching).
+
+    One conditional update, so a double tap queues it once and a squad that a
+    wave has claimed, or that is in a match, is never pulled back into the pool.
+    Returns the current document and whether this call queued it.
+    """
+    doc = await db.squads.find_one_and_update(
+        {"_id": squad["_id"], "status": {"$in": list(POOL_ENTRY_FROM)}},
+        {
+            "$set": {
+                "status": SquadStatus.SEARCHING.value,
+                "region_id": region_id(squad["lat"], squad["lon"]),
+                "queued_at": datetime.now(timezone.utc),
+            }
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    if doc is not None:
+        return doc, True
+    return await db.squads.find_one({"_id": squad["_id"]}), False
 
 
 async def _acquire_lock(db: AsyncIOMotorDatabase, region: str) -> str | None:
