@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo.errors import DuplicateKeyError
 
 from app.auth.dependencies import get_current_user
 from app.auth.models import UserResponse
@@ -15,6 +16,21 @@ from app.squads.utils import generate_unique_code
 from app.worker import evaluate_region, region_id
 
 router = APIRouter()
+
+# Squads people may join: not yet claimed by a matchmaking wave or in a match.
+JOINABLE = ("forming", SquadStatus.IDLE.value, SquadStatus.SEARCHING.value)
+MAX_CAPACITY = 22  # SquadCreate's upper bound; used for squads stored without a capacity
+
+
+def _already_in_squad() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="already in squad, leave first to join new one",
+    )
+
+
+def _dup_on(exc: DuplicateKeyError, field: str) -> bool:
+    return field in ((exc.details or {}).get("keyPattern") or {})
 
 
 @router.get("/pool/count")
@@ -80,13 +96,24 @@ async def create_squad(
         "venue_name": payload.venue_name,
     }
 
-    try:
-        await db.squads.insert_one(squad_doc)
-    except Exception:
-        await db.rooms.delete_one({"_id": room_result.inserted_id})
-        raise
+    # The unique indexes are the real guards: a concurrent join or create for this
+    # user, or a code collision, fails here even though the checks above passed.
+    for attempt in range(3):
+        try:
+            await db.squads.insert_one(squad_doc)
+            return squad_doc
+        except DuplicateKeyError as exc:
+            if _dup_on(exc, "code") and attempt < 2:
+                squad_doc["code"] = await generate_unique_code(db)
+                continue
+            await db.rooms.delete_one({"_id": room_result.inserted_id})
+            if _dup_on(exc, "members.user_id"):
+                raise _already_in_squad()
+            raise
+        except Exception:
+            await db.rooms.delete_one({"_id": room_result.inserted_id})
+            raise
 
-    return squad_doc
 
 @router.post("/join", response_model=SquadResponse)
 async def join_squad(
@@ -94,37 +121,49 @@ async def join_squad(
     current_user: UserResponse = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
 ) -> SquadResponse:
-    existing=await db.squads.find_one({"members.user_id":current_user.id})
+    if await db.squads.find_one({"members.user_id": current_user.id}):
+        raise _already_in_squad()
 
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="already in squad, leave first to join new one",
-        )
-    
-    code=payload.code.upper()
-
-    squad = await db.squads.find_one({"code": code})
-    if not squad:
-        raise HTTPException(404, "Squad not found")
-    
-    
-
-    now = datetime.now(timezone.utc)
+    code = payload.code.upper()
     new_member = {
         "user_id": current_user.id,
         "display_name": current_user.display_name,
         "is_leader": False,
-        "joined_at": now,
+        "joined_at": datetime.now(timezone.utc),
     }
 
-    await db.squads.update_one(
-      {"_id": squad["_id"]},
-      {"$push": {"members": new_member}},
-   )
-    
-    updated = await db.squads.find_one({"_id": squad["_id"]})
-    return updated
+    # One atomic conditional update: the seat check and the push happen together,
+    # so two people racing for the last seat cannot both get it.
+    try:
+        result = await db.squads.update_one(
+            {
+                "code": code,
+                "status": {"$in": list(JOINABLE)},
+                "members.user_id": {"$ne": current_user.id},
+                "$expr": {
+                    "$lt": [
+                        {"$size": "$members"},
+                        {"$ifNull": ["$capacity", MAX_CAPACITY]},
+                    ]
+                },
+            },
+            {"$push": {"members": new_member}},
+        )
+    except DuplicateKeyError:
+        # Unique index: this user joined or created another squad concurrently.
+        raise _already_in_squad()
+
+    squad = await db.squads.find_one({"code": code})
+    if result.modified_count == 1:
+        return squad
+    # Nothing changed: say why.
+    if not squad:
+        raise HTTPException(404, "Squad not found")
+    if any(m["user_id"] == current_user.id for m in squad["members"]):
+        raise HTTPException(status.HTTP_409_CONFLICT, "already a member of this squad")
+    if squad.get("status") not in JOINABLE:
+        raise HTTPException(status.HTTP_409_CONFLICT, "squad is already being matched")
+    raise HTTPException(status.HTTP_409_CONFLICT, "squad is full")
 
 
 @router.post("/{squad_id}/enter", response_model=SquadResponse)
