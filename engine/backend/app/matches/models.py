@@ -26,6 +26,7 @@ class MatchStatus(str, Enum):
 
 class RoomInfo(BaseModel):
     id: str
+    name: str | None = None
     sport: int
     desired_tier: int
     lat: float

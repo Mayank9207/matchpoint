@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../api/client";
+import LocationPicker from "../components/LocationPicker";
+import { readSavedLocation } from "../utils/savedLocation";
 
 const PR_CSS = `
   .pr-scope{ --ink:#09090b; --void:#09090b; --base:#F0380F; --acid:#D8FF14; --boso:#1C18E8;
@@ -17,7 +19,7 @@ const PR_CSS = `
 
   .pr-body{ display:flex; flex-direction:column; }
   .pr-config{ order:1; }
-  .pr-map{ order:2; min-height:240px; }
+  .pr-map{ order:2; min-height:420px; }
   @media (min-width:900px){
     .pr-root{ height:100vh; overflow:hidden; }
     .pr-body{ display:grid; grid-template-columns:1fr 1fr; flex:1 1 auto; min-height:0; }
@@ -63,13 +65,8 @@ const TIERS = [
   ["ELITE", "CHANGER", "ELT"],
 ];
 
-const NODES = [
-  { x: "22%", y: "28%" },
-  { x: "68%", y: "24%" },
-  { x: "80%", y: "58%" },
-  { x: "34%", y: "66%" },
-  { x: "58%", y: "80%" },
-];
+// Squads match venues within this distance (sent as max_distance).
+const MATCH_RADIUS_M = 10000;
 
 function selStyle(active, accent) {
   return active
@@ -79,8 +76,6 @@ function selStyle(active, accent) {
 
 export default function CreateMatch() {
   const navigate = useNavigate();
-  const mapRef = useRef(null);
-  const draggingRef = useRef(false);
   const clockRef = useRef(null);
 
   const [poolCount, setPoolCount] = useState(142);
@@ -92,8 +87,9 @@ export default function CreateMatch() {
   const [price, setPrice] = useState(250);
   const [time, setTime] = useState("18:30");
   const [capacity, setCapacity] = useState(10);
-  const [pinX, setPinX] = useState(50);
-  const [pinY, setPinY] = useState(45);
+  const [location, setLocation] = useState(readSavedLocation);
+  const [venueName, setVenueName] = useState("");
+  const [placeName, setPlaceName] = useState("");
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState("");
 
@@ -128,10 +124,7 @@ export default function CreateMatch() {
   const formats = FORMAT_MAP[discipline] || [];
   const oversOptions = OVERS_MAP[discipline] || [];
 
-  const latNum = 12.9716 + ((50 - pinY) / 50) * 0.08;
-  const lonNum = 77.5946 + ((pinX - 50) / 50) * 0.08;
-  const lat = latNum.toFixed(4) + "° N";
-  const lon = lonNum.toFixed(4) + "° E";
+  const accentHex = paid ? "#FF3333" : "#D8FF14";
 
   const oversTx = oversOptions.length ? `, overs:"${overs}"` : "";
   const transmission = `{discipline:"${discipline}", format:"${format}"${oversTx}, tier:"${tier}", mode:"${paid ? "PAID" : "FREE"}"${paid ? `, price:${price}` : ""}, cap:${capacity}}`;
@@ -150,19 +143,18 @@ export default function CreateMatch() {
     setCapacity(cap);
   };
 
-  const setPin = (e) => {
-    const el = mapRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const x = Math.max(2, Math.min(98, ((e.clientX - r.left) / r.width) * 100));
-    const y = Math.max(2, Math.min(92, ((e.clientY - r.top) / r.height) * 100));
-    setPinX(x);
-    setPinY(y);
-  };
-
   const launch = async () => {
     if (launching) return;
     setError("");
+    if (!location) {
+      setError("Pin where you want to play on the map first.");
+      return;
+    }
+    const venue = (venueName.trim() || placeName).slice(0, 60);
+    if (venue.length < 2) {
+      setError("Give the venue a name, e.g. \"Baner Turf\".");
+      return;
+    }
 
     const [hh, mm] = time.split(":").map(Number);
     const start = new Date();
@@ -174,9 +166,10 @@ export default function CreateMatch() {
     const payload = {
       sport: SPORT_MAP[discipline],
       tier: TIER_MAP[tier],
-      lat: Number(latNum.toFixed(6)),
-      lon: Number(lonNum.toFixed(6)),
-      max_distance: 10000,
+      venue_name: venue,
+      lat: Number(location.lat.toFixed(6)),
+      lon: Number(location.lng.toFixed(6)),
+      max_distance: MATCH_RADIUS_M,
       start_time: startEpoch,
       end_time: endEpoch,
       capacity,
@@ -317,14 +310,28 @@ export default function CreateMatch() {
                       <button onClick={() => setPrice((p) => p + 100)} style={{ cursor: "pointer", fontFamily: "'JetBrains Mono',monospace", fontSize: "11px", fontWeight: 800, letterSpacing: "0.06em", background: "transparent", color: "var(--oni)", border: "1px solid var(--oni)", padding: "6px 10px" }}>+100</button>
                     </div>
                   </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <span style={{ fontSize: "10px", fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--haze)" }}>// MATCH_TIME</span>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px", background: "#111", border: "2px solid var(--oni)", padding: "0 14px" }}>
-                      <input type="time" className="pr-time" value={time} onChange={(e) => setTime(e.target.value)} />
-                    </div>
-                  </div>
                 </div>
               )}
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "18px", borderTop: "1px solid var(--haze)", paddingTop: "18px" }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <span style={{ fontSize: "10px", fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--haze)" }}>// VENUE_NAME</span>
+                  <input
+                    value={venueName}
+                    onChange={(e) => setVenueName(e.target.value)}
+                    maxLength={60}
+                    placeholder={placeName ? `Leave blank to use "${placeName}"` : "e.g. Baner Turf"}
+                    style={{ fontFamily: "'JetBrains Mono',monospace", fontSize: "14px", fontWeight: 700, color: "var(--surface)", background: "#111", border: `2px solid ${accentHex}`, padding: "13px 14px", outline: "none" }}
+                  />
+                  <span style={{ fontSize: "11px", color: "#a8a49a" }}>The ground or court where you'll play. Pin it on the map.</span>
+                </label>
+                <label style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <span style={{ fontSize: "10px", fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--haze)" }}>// MATCH_TIME</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", background: "#111", border: `2px solid ${accentHex}`, padding: "0 14px" }}>
+                    <input type="time" className="pr-time" value={time} onChange={(e) => setTime(e.target.value)} />
+                  </div>
+                </label>
+              </div>
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", borderTop: "1px solid var(--haze)", paddingTop: "18px" }}>
                 <span style={{ fontSize: "10px", fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--haze)" }}>// CAPACITY_OVERRIDE</span>
@@ -337,39 +344,14 @@ export default function CreateMatch() {
             </div>
           </div>
 
-          <div
-            className="pr-map"
-            style={{ position: "relative", background: "radial-gradient(circle at 50% 45%, #111 0%, var(--void) 78%)", overflow: "hidden", cursor: "crosshair", touchAction: "none" }}
-            ref={mapRef}
-            onPointerDown={(e) => { draggingRef.current = true; e.currentTarget.setPointerCapture?.(e.pointerId); setPin(e); }}
-            onPointerMove={(e) => { if (draggingRef.current) setPin(e); }}
-            onPointerUp={() => { draggingRef.current = false; }}
-          >
-            <div style={{ position: "absolute", inset: 0, backgroundImage: "linear-gradient(var(--haze) 1px, transparent 1px), linear-gradient(90deg, var(--haze) 1px, transparent 1px)", backgroundSize: "40px 40px", opacity: 0.16, pointerEvents: "none" }} />
-            <div style={{ position: "absolute", top: "18px", left: "18px", fontSize: "10px", fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--haze)", pointerEvents: "none" }}>// DROP_PIN — DRAG TO SET</div>
-
-            {NODES.map((n, i) => (
-              <div key={i} style={{ position: "absolute", left: n.x, top: n.y, transform: "translate(-50%,-50%)", width: "9px", height: "9px", background: "var(--haze)", border: "1px solid var(--ink)", pointerEvents: "none" }} />
-            ))}
-
-            <div style={{ position: "absolute", left: `${pinX}%`, top: `${pinY}%`, transform: "translate(-50%,-50%)", zIndex: 3, pointerEvents: "none" }}>
-              <div style={{ position: "absolute", left: "50%", top: "50%", transform: "translate(-50%,-50%)", width: "140px", height: "1px", background: accent, opacity: 0.5 }} />
-              <div style={{ position: "absolute", left: "50%", top: "50%", transform: "translate(-50%,-50%)", width: "1px", height: "140px", background: accent, opacity: 0.5 }} />
-              <div style={{ position: "relative", width: "18px", height: "18px", background: accent, border: "2px solid var(--ink)" }}>
-                <div style={{ position: "absolute", inset: "-6px", border: `1px solid ${accent}`, animation: "prPing 1.8s ease-out infinite" }} />
-              </div>
-            </div>
-
-            <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, display: "flex", alignItems: "stretch", borderTop: "2px solid var(--ink)", background: "var(--void)", fontSize: "11px", fontWeight: 800, letterSpacing: "0.14em", textTransform: "uppercase" }}>
-              <div style={{ flex: "1 1 0", padding: "14px 16px", borderRight: "1px solid var(--haze)" }}>
-                <div style={{ color: "var(--haze)", fontSize: "9px" }}>LAT</div>
-                <div style={{ color: accent, fontSize: "15px", marginTop: "4px" }}>{lat}</div>
-              </div>
-              <div style={{ flex: "1 1 0", padding: "14px 16px" }}>
-                <div style={{ color: "var(--haze)", fontSize: "9px" }}>LON</div>
-                <div style={{ color: accent, fontSize: "15px", marginTop: "4px" }}>{lon}</div>
-              </div>
-            </div>
+          <div className="pr-map" style={{ position: "relative", overflow: "hidden", background: "var(--void)" }}>
+            <LocationPicker
+              value={location}
+              onChange={setLocation}
+              onPlaceName={setPlaceName}
+              accentHex={accentHex}
+              radiusMeters={MATCH_RADIUS_M}
+            />
           </div>
         </div>
 

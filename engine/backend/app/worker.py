@@ -13,6 +13,7 @@ from pymongo.errors import DuplicateKeyError
 from app.database import get_database
 from app.matches import solver_bridge
 from app.matches.models import MatchStatus, SquadStatus
+from app.rooms import nearby_rooms
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,7 @@ async def run_region_wave(db: AsyncIOMotorDatabase, region: str) -> None:
             await _release_to_searching(db, claimed_ids)
             return
 
-        room_docs = await db.rooms.find({}).to_list(length=None)
+        room_docs = await nearby_rooms(db, claimed_docs)
         if not room_docs:
             await _release_to_searching(db, claimed_ids)
             return

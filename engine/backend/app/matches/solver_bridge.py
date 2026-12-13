@@ -15,7 +15,7 @@ for _p in (str(ENGINE_ROOT), str(_CPP_BUILD)):
 from models import Room as EngineRoom  # noqa: E402
 from models import Sport, Tier  # noqa: E402
 from models import Squad as EngineSquad  # noqa: E402
-from scoring import score  # noqa: E402
+from scoring import is_feasible, score  # noqa: E402
 from utils import haversine_m  # noqa: E402
 
 import solver_cpp  # type: ignore  # noqa: E402
@@ -47,6 +47,60 @@ def _to_engine_room(doc: dict) -> EngineRoom:
     )
 
 
+def group_singletons(
+    assignment: dict[int, int],
+    squads: list[EngineSquad],
+    rooms: list[EngineRoom],
+    w_dist: float,
+    w_tier: float,
+) -> dict[int, int]:
+    """Gather squads so venues end up with 0 or 2+ squads where possible.
+
+    The solver maximises players placed, then minimises cost, but a match
+    needs at least two squads in one venue. When squads pin their own venues,
+    each sits alone at distance 0 and nobody matches. This pass moves a squad
+    that is alone in a venue, or unplaced, into the cheapest feasible venue
+    that already holds a squad and has space.
+
+    Terminates: every move either empties a one-squad venue or places an
+    unplaced squad, so (non-empty venues + unplaced squads) drops by one each
+    time. A heuristic: it does not re-optimise total cost.
+    """
+    load = [0] * len(rooms)
+    count = [0] * len(rooms)
+    for s, r in assignment.items():
+        load[r] += squads[s].size
+        count[r] += 1
+
+    moved = True
+    while moved:
+        moved = False
+        for s in range(len(squads)):
+            here = assignment.get(s)
+            if here is not None and count[here] != 1:
+                continue  # already shares a venue
+            best = None
+            for r, room in enumerate(rooms):
+                if r == here or count[r] == 0:
+                    continue
+                if load[r] + squads[s].size > room.capacity or not is_feasible(squads[s], room):
+                    continue
+                c = score(squads[s], room, w_dist, w_tier)
+                if best is None or c < best[0]:
+                    best = (c, r)
+            if best is None:
+                continue
+            target = best[1]
+            if here is not None:
+                load[here] -= squads[s].size
+                count[here] -= 1
+            assignment[s] = target
+            load[target] += squads[s].size
+            count[target] += 1
+            moved = True
+    return assignment
+
+
 def find_match(
     squads: list[dict],
     rooms: list[dict],
@@ -65,6 +119,7 @@ def find_match(
     assignment, _total_cost = solver_cpp.solve_heuristic_cpp(
         eng_squads, eng_rooms, w_dist, w_tier, max_iter
     )
+    assignment = group_singletons(dict(assignment), eng_squads, eng_rooms, w_dist, w_tier)
 
     results: list[MatchResponse] = []
     for squad_idx, room_idx in assignment.items():
@@ -76,6 +131,7 @@ def find_match(
                 squad_id=str(squads[squad_idx]["_id"]),
                 room=RoomInfo(
                     id=str(room_doc["_id"]),
+                    name=room_doc.get("name"),
                     sport=int(room_doc["sport"]),
                     desired_tier=int(room_doc["desired_tier"]),
                     lat=room_doc["lat"],

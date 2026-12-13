@@ -30,8 +30,10 @@ async def main(lat: float, lon: float) -> None:
         docs.append({
             **v,
             "seed": True,
+            "source": "seed",
             "lat": lat + i * 0.004,
             "lon": lon + i * 0.004,
+            "location": {"type": "Point", "coordinates": [lon + i * 0.004, lat + i * 0.004]},
             "match_time": now + 3600 + i * 1800,
         })
     res = await db.rooms.insert_many(docs)

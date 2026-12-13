@@ -8,8 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth.routes import router as auth_router
 from app.config import get_settings
-from app.database import close_mongo_connection, connect_to_mongo
+from app.database import close_mongo_connection, connect_to_mongo, get_database
 from app.matches.routes import router as matches_router
+from app.rooms import ensure_room_indexes
 from app.squads.routes import router as squads_router
 from app.worker import run_worker_loop
 
@@ -17,6 +18,7 @@ from app.worker import run_worker_loop
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await connect_to_mongo()
+    await ensure_room_indexes(get_database())
     worker_task = None
     if get_settings().enable_worker:
         worker_task = asyncio.create_task(run_worker_loop())
