@@ -183,17 +183,29 @@ async def cleanup_stale_matches(db: AsyncIOMotorDatabase) -> None:
     ).to_list(length=None)
 
     for match in stale:
-        confirmed = match.get("confirmed_squads", [])
-        ghosts = [sid for sid in match.get("squad_ids", []) if sid not in confirmed]
+        # Cancel only a proposal that is still open: a match locked by a
+        # confirmation that landed after the read above must stay locked.
+        cancelled = await db.matches.find_one_and_update(
+            {"_id": match["_id"], "status": MatchStatus.PROPOSED.value},
+            {"$set": {"status": MatchStatus.CANCELLED.value}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if cancelled is None:
+            continue
+        # Confirmations are closed now, so this list is final.
+        confirmed = cancelled.get("confirmed_squads", [])
+        ghosts = [sid for sid in cancelled.get("squad_ids", []) if sid not in confirmed]
+        mid = str(match["_id"])
+        in_this_match = {"match_id": mid, "status": SquadStatus.PROPOSED.value}
 
         if ghosts:
             await db.squads.update_many(
-                {"_id": {"$in": [ObjectId(s) for s in ghosts]}},
+                {"_id": {"$in": [ObjectId(s) for s in ghosts]}, **in_this_match},
                 {"$set": {"status": SquadStatus.IDLE.value}},
             )
         if confirmed:
             await db.squads.update_many(
-                {"_id": {"$in": [ObjectId(s) for s in confirmed]}},
+                {"_id": {"$in": [ObjectId(s) for s in confirmed]}, **in_this_match},
                 {
                     "$set": {
                         "status": SquadStatus.SEARCHING.value,
@@ -201,10 +213,6 @@ async def cleanup_stale_matches(db: AsyncIOMotorDatabase) -> None:
                     }
                 },
             )
-        await db.matches.update_one(
-            {"_id": match["_id"]},
-            {"$set": {"status": MatchStatus.CANCELLED.value}},
-        )
 
 
 async def run_worker_loop(interval_seconds: int = FAILSAFE_INTERVAL_SECONDS) -> None:

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import ReturnDocument
 
 from app.auth.dependencies import get_current_user
 from app.auth.models import UserResponse
@@ -138,19 +139,36 @@ async def confirm_match(
     if squad_id not in match.get("squad_ids", []):
         raise HTTPException(403, "Squad is not part of this match")
 
-    await db.matches.update_one(
-        {"_id": oid},
-        {"$addToSet": {"confirmed_squads": squad_id}},
+    # Each step is a conditional write on the match document, so concurrent
+    # confirmations and the expiry sweep can't undo each other.
+    added = await db.matches.update_one(
+        {"_id": oid, "status": MatchStatus.PROPOSED.value, "squad_ids": squad_id},
+        {"$addToSet": {"confirmed_squads": squad_id}},  # a repeat confirm is a no-op
     )
+    if added.matched_count == 0:
+        current = await db.matches.find_one({"_id": oid})
+        if current and current["status"] == MatchStatus.LOCKED.value:
+            return current  # already locked: confirming again is harmless
+        raise HTTPException(status.HTTP_409_CONFLICT, "This proposal has expired")
 
-    match = await db.matches.find_one({"_id": oid})
-    all_confirmed = len(match.get("confirmed_squads", [])) == len(match["squad_ids"])
-    if all_confirmed and match["status"] != MatchStatus.LOCKED.value:
-        await db.matches.update_one({"_id": oid}, {"$set": {"status": MatchStatus.LOCKED.value}})
+    # Lock exactly once, and only a proposal that is still open.
+    locked = await db.matches.find_one_and_update(
+        {
+            "_id": oid,
+            "status": MatchStatus.PROPOSED.value,
+            "$expr": {"$setIsSubset": ["$squad_ids", "$confirmed_squads"]},
+        },
+        {"$set": {"status": MatchStatus.LOCKED.value}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if locked is not None:
         await db.squads.update_many(
-            {"_id": {"$in": [ObjectId(s) for s in match["confirmed_squads"]]}},
+            {
+                "_id": {"$in": [ObjectId(s) for s in locked["squad_ids"]]},
+                "match_id": match_id,
+                "status": SquadStatus.PROPOSED.value,
+            },
             {"$set": {"status": SquadStatus.LOCKED.value}},
         )
-        match = await db.matches.find_one({"_id": oid})
-
-    return match
+        return locked
+    return await db.matches.find_one({"_id": oid})
