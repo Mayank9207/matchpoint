@@ -246,38 +246,52 @@ async def leave_squad(
     except Exception:
         raise HTTPException(404,"Squad not found")
 
-    squad=await db.squads.find_one({"_id":oid})
-    if not squad:
-        raise  HTTPException(404,"Squad not found")
+    uid = current_user.id
+    # A wave holds "batching" squads for a moment; changing one mid-wave would
+    # put the wrong squad (or a deleted one) into a proposal.
+    not_mid_wave = {"$ne": SquadStatus.BATCHING.value}
 
-    member_ids = [m["user_id"] for m in squad["members"]]
+    # Common case first: the only member leaves, and the squad and venue go.
+    squad = await db.squads.find_one_and_delete(
+        {"_id": oid, "members": {"$size": 1}, "members.user_id": uid, "status": not_mid_wave}
+    )
+    if squad is None:
+        squad = await db.squads.find_one_and_update(
+            {"_id": oid, "members.user_id": uid, "status": not_mid_wave},
+            {"$pull": {"members": {"user_id": uid}}},
+        )
+        if squad is None:  # nothing changed: say why
+            current = await db.squads.find_one({"_id": oid})
+            if not current:
+                raise HTTPException(404, "Squad not found")
+            if uid not in [m["user_id"] for m in current["members"]]:
+                raise HTTPException(status_code=400, detail="You are not a member of this squad")
+            raise HTTPException(409, "Matching in progress for this squad, try again in a moment")
+        # Several members may leave at once: whoever finds it empty deletes it.
+        if (await db.squads.delete_one({"_id": oid, "members": {"$size": 0}})).deleted_count == 0:
+            await _ensure_leader(db, oid)
+            background_tasks.add_task(evaluate_region, db, squad.get("region_id"))
+            return
 
-    if current_user.id not in member_ids:
-        raise HTTPException(status_code=400, detail="You are not a member of this squad")
-
+    # The squad is gone; its venue goes with it. Any match already made keeps
+    # its own copy of the room.
+    await db.rooms.delete_one({"squad_id": squad_id, "source": "user"})
     background_tasks.add_task(evaluate_region, db, squad.get("region_id"))
 
-    if len(squad["members"])==1:
-        await db.squads.delete_one({"_id":oid})
-        # Its venue goes with it; any match already made keeps its own copy.
-        await db.rooms.delete_one({"squad_id": squad_id, "source": "user"})
+
+async def _ensure_leader(db: AsyncIOMotorDatabase, oid: ObjectId) -> None:
+    """Give the squad a leader if it has none: the earliest member who joined.
+
+    Every leave calls this after its own $pull, and the write applies only while
+    the squad still has no leader, so concurrent leaves converge on one leader
+    even when the member picked first is leaving at the same time.
+    """
+    squad = await db.squads.find_one({"_id": oid})
+    if not squad or not squad["members"] or any(m.get("is_leader") for m in squad["members"]):
         return
-    
+    nxt = min(squad["members"], key=lambda m: m["joined_at"])
     await db.squads.update_one(
-        {"_id":oid},
-        {"$pull":{"members":{"user_id":current_user.id}}}
+        {"_id": oid, "members.is_leader": {"$ne": True}},
+        {"$set": {"members.$[m].is_leader": True}},
+        array_filters=[{"m.user_id": nxt["user_id"]}],
     )
-
-    leaving_member = next(m for m in squad["members"] if m["user_id"] == current_user.id)
-    if leaving_member.get("is_leader"):
-        remaining_members = [m for m in squad["members"] if m["user_id"] != current_user.id]
-        next_leader = min(remaining_members, key=lambda x: x["joined_at"])
-
-        await db.squads.update_one(
-            {
-                "_id":oid,
-                "members.user_id":next_leader["user_id"]
-            },
-            {
-                "$set":{"members.$.is_leader":True}
-            })

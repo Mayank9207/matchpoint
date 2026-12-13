@@ -201,3 +201,66 @@ async def test_only_the_leader_can_queue_the_squad_via_find(client, indexed):
     assert res.status_code == 403
     doc = await indexed.squads.find_one({"_id": ObjectId(squad["id"])})
     assert doc["status"] == "forming"
+
+
+# ---------- leaving ----------
+
+async def _squad_with(client, db, n_members: int, tag: str = "") -> tuple[dict, list[dict]]:
+    """A squad of n members; returns it and their auth headers, leader first."""
+    _, leader = await _user(db, f"lead{tag}@x.com")
+    squad = await _create(client, leader)
+    headers = [leader]
+    for i in range(n_members - 1):
+        _, h = await _user(db, f"m{i}{tag}@x.com")
+        assert (await client.post("/squads/join", json={"code": squad["code"]}, headers=h)).status_code == 200
+        headers.append(h)
+    return squad, headers
+
+
+async def test_last_two_members_leaving_together_delete_the_squad_and_venue(client, indexed):
+    # Timing-dependent race: repeat so the old read-then-write code fails reliably.
+    for round_ in range(10):
+        squad, (leader, member) = await _squad_with(client, indexed, 2, tag=str(round_))
+
+        r1, r2 = await asyncio.gather(
+            client.post(f"/squads/{squad['id']}/leave", headers=leader),
+            client.post(f"/squads/{squad['id']}/leave", headers=member),
+        )
+
+        assert _codes(r1, r2) == [204, 204]
+        assert await indexed.squads.count_documents({"_id": ObjectId(squad["id"])}) == 0, round_
+        assert await indexed.rooms.count_documents({"squad_id": squad["id"]}) == 0, round_
+
+
+async def test_leader_and_member_leaving_together_leave_a_leader_behind(client, indexed):
+    squad, (leader, first, second) = await _squad_with(client, indexed, 3)
+
+    r1, r2 = await asyncio.gather(
+        client.post(f"/squads/{squad['id']}/leave", headers=leader),
+        client.post(f"/squads/{squad['id']}/leave", headers=first),
+    )
+
+    assert _codes(r1, r2) == [204, 204]
+    doc = await indexed.squads.find_one({"_id": ObjectId(squad["id"])})
+    assert len(doc["members"]) == 1
+    assert doc["members"][0]["is_leader"] is True
+
+
+async def test_cannot_leave_while_a_wave_is_matching_the_squad(client, indexed):
+    squad, (leader, member) = await _squad_with(client, indexed, 2)
+    await indexed.squads.update_one({"_id": ObjectId(squad["id"])}, {"$set": {"status": "batching"}})
+
+    res = await client.post(f"/squads/{squad['id']}/leave", headers=member)
+
+    assert res.status_code == 409
+    doc = await indexed.squads.find_one({"_id": ObjectId(squad["id"])})
+    assert len(doc["members"]) == 2
+
+
+async def test_leaving_a_squad_you_are_not_in_returns_400(client, indexed):
+    squad, _ = await _squad_with(client, indexed, 1)
+    _, stranger = await _user(indexed, "s@x.com")
+
+    res = await client.post(f"/squads/{squad['id']}/leave", headers=stranger)
+
+    assert res.status_code == 400

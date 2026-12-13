@@ -158,7 +158,8 @@ async def run_region_wave(db: AsyncIOMotorDatabase, region: str) -> None:
                 }
             )
             await db.squads.update_many(
-                {"_id": {"$in": [ObjectId(s) for s in squad_ids]}},
+                # Only squads this wave still holds; never overwrite another state.
+                {"_id": {"$in": [ObjectId(s) for s in squad_ids]}, "status": SquadStatus.BATCHING.value},
                 {
                     "$set": {
                         "status": SquadStatus.PROPOSED.value,
