@@ -160,7 +160,7 @@ export default function ReadyCheck() {
             <div style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", gap: "4px", padding: "12px 16px", minWidth: 0 }}>
               <span style={{ ...muted, fontSize: "9px" }}>// ROOM</span>
               <span style={{ fontFamily: "'Anton',sans-serif", fontSize: "22px", lineHeight: 0.8, textTransform: "uppercase", color: "var(--surface)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{room ? sportLabel(room.sport) : "—"}<span style={{ color: "var(--acid)" }}> · {format || (room ? `${room.capacity}P` : "—")}</span></span>
-              <span style={{ fontSize: "10px", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--haze)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{room ? `ROOM ${shortId(room.id)}` : "LOCATING…"}</span>
+              <span style={{ fontSize: "10px", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--haze)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{room ? room.name || `ROOM ${shortId(room.id)}` : "LOCATING…"}</span>
             </div>
             <div style={{ flex: "0 0 auto", display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "flex-end", gap: "2px", padding: "12px 16px", borderLeft: "1px solid var(--haze)" }}>
               <span style={{ fontSize: "9px", fontWeight: 800, letterSpacing: "0.16em", color: "var(--haze)" }}>{fmtDay(room?.match_time)}</span>

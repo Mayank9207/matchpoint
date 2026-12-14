@@ -240,7 +240,7 @@ export default function MatchProposal() {
                       <div style={{ position: "absolute", inset: "-6px", border: `1px solid ${accent}`, animation: "mpPing 1.8s ease-out infinite" }} />
                     </div>
                   </div>
-                  <div style={{ position: "absolute", bottom: "10px", left: "12px", fontSize: "10px", fontWeight: 800, letterSpacing: "0.14em", textTransform: "uppercase", color: accent }}>▸ {room ? `ROOM ${shortId(room.id)}` : "LOCATING…"}</div>
+                  <div style={{ position: "absolute", bottom: "10px", left: "12px", fontSize: "10px", fontWeight: 800, letterSpacing: "0.14em", textTransform: "uppercase", color: accent }}>▸ {room ? room.name || `ROOM ${shortId(room.id)}` : "LOCATING…"}</div>
                 </div>
               </div>
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, List
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.functional_validators import BeforeValidator
 
 PyObjectId = Annotated[str, BeforeValidator(str)]
@@ -16,11 +16,15 @@ class SquadMember(BaseModel):
     joined_at: datetime
 
 
+VenueName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=60)]
+
+
 class SquadCreate(BaseModel):
     sport: int
     tier: int
-    lat: float
-    lon: float
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    venue_name: VenueName
     max_distance: float = Field(gt=0)
     start_time: float
     end_time: float
@@ -56,5 +60,7 @@ class SquadResponse(BaseModel):
     overs: str | None = None
     paid: bool = False
     price: int = 0
+    room_id: str | None = None
+    venue_name: str | None = None
 
     model_config = ConfigDict(populate_by_name=True)
