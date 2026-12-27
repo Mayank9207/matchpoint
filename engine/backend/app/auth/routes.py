@@ -45,7 +45,7 @@ async def _issue_otp(db: AsyncIOMotorDatabase, user_id, email: str) -> OTPChalle
         {"_id": user_id},
         {
             "$set": {
-                "otp_hash": hash_otp(code),
+                "otp_hash": hash_otp(code, str(user_id)),
                 "otp_expires_at": otp_expiry(),
                 "otp_attempts": 0,
             }
@@ -116,7 +116,7 @@ async def verify_otp_route(
     if user.get("otp_attempts", 0) >= get_settings().otp_max_attempts:
         raise HTTPException(status_code=429, detail="Too many attempts. Request a new code.")
 
-    if not verify_otp(payload.code, otp_hash):
+    if not verify_otp(payload.code, otp_hash, str(user["_id"])):
         await db.users.update_one({"_id": user["_id"]}, {"$inc": {"otp_attempts": 1}})
         raise HTTPException(status_code=400, detail="Invalid verification code")
 
